@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function student() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email.lower().matches('^[^@]+@(um6p[.]ma|uca[.]ac[.]ma)$');
+    }
+
+    function eventPath(eventId) {
+      return /databases/$(database)/documents/events/$(eventId);
+    }
+
+    function votePath(eventId, uid) {
+      return /databases/$(database)/documents/events/$(eventId)/votes/$(uid);
+    }
+
+    function countersMatch(before, after, choice) {
+      return before.yesVotes is int && before.noVotes is int
+        && after.yesVotes is int && after.noVotes is int
+        && after.diff(before).affectedKeys().hasOnly(['yesVotes', 'noVotes'])
+        && ((choice == 'yes' && after.yesVotes == before.yesVotes + 1
+                           && after.noVotes == before.noVotes)
+         || (choice == 'no' && after.noVotes == before.noVotes + 1
+                            && after.yesVotes == before.yesVotes));
+    }
+
+    match /events/{eventId} {
+      allow read: if student();
+      // Un compteur change seulement si le vote de cet étudiant est créé
+      // dans la même transaction. Un vote préexistant ne peut pas l'incrémenter.
+      allow update: if student()
+        && !exists(votePath(eventId, request.auth.uid))
+        && countersMatch(resource.data, request.resource.data,
+             getAfter(votePath(eventId, request.auth.uid)).data.vote);
+
+      match /votes/{userId} {
+        allow get: if student() && request.auth.uid == userId;
+        allow create: if student() && request.auth.uid == userId
+          && request.resource.data.keys().hasAll(['eventId', 'userId', 'vote', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['eventId', 'userId', 'vote', 'createdAt'])
+          && request.resource.data.userId == userId
+          && request.resource.data.eventId == eventId
+          && request.resource.data.vote in ['yes', 'no']
+          && request.resource.data.createdAt == request.time
+          && countersMatch(get(eventPath(eventId)).data,
+                           getAfter(eventPath(eventId)).data,
+                           request.resource.data.vote);
+      }
+    }
+  }
+}
+
